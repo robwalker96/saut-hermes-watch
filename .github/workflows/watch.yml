@@ -1,0 +1,50 @@
+name: watch
+
+on:
+  schedule:
+    # Every 10 minutes, offset from :00 because GitHub drops/delays top-of-hour jobs most.
+    - cron: "3-59/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check = normal run; simulate = send [TEST] on-sale alert to both; test-ops = send [TEST] breakage alert to Rob; weekly = send weekly check-in now; dry = fetch and print only"
+        type: choice
+        default: check
+        options: [check, simulate, test-ops, weekly, dry]
+
+permissions:
+  contents: write   # commit state.json
+  actions: write    # disable this workflow after the on-sale alert is delivered
+
+concurrency:
+  group: watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check ticket pages
+        env:
+          EMAIL_ROB: ${{ secrets.EMAIL_ROB }}
+          EMAIL_AGI: ${{ secrets.EMAIL_AGI }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_TOPIC_OPS: ${{ secrets.NTFY_TOPIC_OPS }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 watch.py --mode "${{ inputs.mode || 'check' }}"
+
+      - name: Save state
+        if: always() && (inputs.mode == '' || inputs.mode == null || inputs.mode == 'check' || inputs.mode == 'weekly')
+        run: |
+          if git diff --quiet -- state.json; then echo "state unchanged"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git commit -q -m "state: $(date -u +%Y-%m-%dT%H:%MZ)"
+          for i in 1 2 3; do git push -q && exit 0; sleep 3; git pull -q --rebase; done
+          echo "could not push state.json"; exit 1
