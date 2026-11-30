@@ -2,11 +2,17 @@
   "baseline": {
     "en": {
       "hash": "81a4967b34bc0710",
+      "nav": [
+        "https://www.sauthermes.com/en/tickets/"
+      ],
       "since": "2026-11-29T23:28:48Z",
       "text": "Tickets\nThe Saut Hermès celebrates its seventeenth edition under the glass roof of the Grand Palais\non 19, 20 and 21 March 2027.\nTicket sales will open very soon.\nSaddle up!\nTickets for the Saut Hermès at the Grand Palais are exclusively sold on sauthermes.com.\nDo not buy tickets on non-official websites as we cannot guarantee its validity. In the event of litigation, we cannot be held responsible.\nStay alert."
     },
     "fr": {
       "hash": "e52708084226c665",
+      "nav": [
+        "https://www.sauthermes.com/fr/billetterie/"
+      ],
       "since": "2026-11-29T23:28:48Z",
       "text": "Billetterie\nLe Saut Hermès célèbre sa dix-septième édition sous la verrière du Grand Palais\nles 19, 20 et 21 mars 2027.\nLa billetterie ouvrira très prochainement.\nEn piste !\nLes billets pour le Saut Hermès au Grand Palais sont exclusivement vendus sur sauthermes.com.\nN’achetez pas de billets sur des sites non-officiels, vous n’auriez aucune garantie de validité.\nEn cas de litige, nous ne pourrions être tenus pour responsables. Restez vigilants."
     }
@@ -18,10 +24,17 @@
   "gap_alerted_at": "2026-11-30T01:05:43Z",
   "heartbeat_date": "2026-11-30",
   "last_error": null,
-  "last_weekly": null,
+  "last_weekly": "2026-11-30",
   "opened_at": null,
   "outbox": [],
-  "sent_log": [],
+  "sent_log": [
+    {
+      "at": "2026-11-30T09:27:53Z",
+      "id": "resend:01a22bc8-40a6-7b4b-8e23-37b73f73d3fb",
+      "kind": "WEEKLY",
+      "to": "rob"
+    }
+  ],
   "status": "waiting",
   "version": 1
 }
