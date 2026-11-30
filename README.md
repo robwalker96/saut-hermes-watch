@@ -10,7 +10,27 @@ and sends email + push alerts.
 | The page wording changes without a buy link (e.g. an announced date) | everyone | once per new wording |
 | 3 checks in a row fail (blocked, down, page redesigned) | owner | once, then at most daily, plus a "recovered" email |
 | Email can't be sent | owner | the run fails, so GitHub's own failure email goes out |
+| No run for 90+ minutes (the trigger clock broke) | owner | at most daily |
 | Weekly check-in ("still watching") | owner | Monday mornings |
+
+## What triggers it
+
+GitHub's own `schedule` is heavily throttled on this account: an "every 5 minutes"
+Upptime schedule ran only every 5–11 hours in Nov 2026. So three things start a check:
+
+1. **Supabase pg_cron** (main clock): job `saut-hermes-watch-trigger` in the owner's Supabase
+   project calls the `workflow_dispatch` API every 10 minutes, using a fine-grained token
+   (Actions read/write on this repo only, expires 30 Apr 2027) kept in Supabase Vault as
+   `saut_hermes_gh_dispatch_token`.
+2. **GitHub's schedule:** slow, but a backstop that is independent of Supabase.
+3. **Laptop cron (`watchdog.sh`), when the laptop is on:** starts a check if none has run for
+   12 minutes, and pushes an alert if none has run for an hour.
+
+Each run checks when the previous run was. After a 90-minute gap it alerts the owner (at most
+daily), so a broken clock gets reported the next time any trigger fires.
+
+Remove after the event:
+`select cron.unschedule('saut-hermes-watch-trigger'); delete from vault.secrets where name = 'saut_hermes_gh_dispatch_token';`
 
 ## Things the code handles
 
