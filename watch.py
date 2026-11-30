@@ -60,6 +60,7 @@ STRONG_ANYWHERE = re.compile(r"eventim\.", re.I)
 
 ERROR_ALERT_AFTER = 3            # consecutive failed runs (~30 min) before alerting
 ERROR_REMIND_HOURS = 24          # repeat the breakage alert at most daily
+GAP_ALERT_MIN = 90               # no run for this long = the trigger clock is broken
 WEEKLY_HOUR_LONDON = 8           # Monday 08:00+ London
 
 
@@ -476,6 +477,14 @@ def ops_message(kind, detail, state, test=False):
                  "If this lasts, check the official page yourself in the meantime."]
         if test:
             paras.insert(0, "<b>This is a test</b> of the breakage alert. Nothing is broken.")
+    elif kind == "gap":
+        subject = "⚠️ Saut Hermès watcher wasn't being triggered: check it"
+        heading, colour = "The ticket watcher had a gap", "#b91c1c"
+        paras = ["The watcher is meant to run every 10 minutes, but " + htmllib.escape(detail),
+                 "That usually means the external clock that triggers it (the Supabase "
+                 "cron job or its GitHub token) has stopped. GitHub's own schedule only "
+                 "runs it a few times a day, which is how this alert got through.",
+                 "Check the official page yourself until it's fixed."]
     else:
         subject = "✅ Saut Hermès watcher recovered"
         heading, colour = "The ticket watcher recovered", "#15803d"
@@ -509,7 +518,7 @@ def github_run_stats(days=7):
     for label, extra in (("total", ""), ("success", "&status=success"),
                          ("failure", "&status=failure")):
         status, _, body = http("https://api.github.com/repos/%s/actions/workflows/watch.yml/"
-                               "runs?event=schedule&per_page=1&created=%%3E%%3D%s%s"
+                               "runs?per_page=1&created=%%3E%%3D%s%s"
                                % (repo, since, extra),
                                headers={"Authorization": "Bearer " + token,
                                         "Accept": "application/vnd.github+json",
@@ -520,11 +529,32 @@ def github_run_stats(days=7):
     return out
 
 
+def previous_run_at():
+    """Start time of the most recent other run of this workflow, or None."""
+    token, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
+    if not (token and repo):
+        return None
+    status, _, body = http("https://api.github.com/repos/%s/actions/workflows/watch.yml/"
+                           "runs?per_page=10" % repo,
+                           headers={"Authorization": "Bearer " + token,
+                                    "Accept": "application/vnd.github+json",
+                                    "User-Agent": "saut-hermes-watch/1.0"})
+    if status != 200:
+        return None
+    me = os.environ.get("GITHUB_RUN_ID", "")
+    times = [parse_iso(r["created_at"]) for r in json.loads(body).get("workflow_runs", [])
+             if str(r.get("id")) != me and r.get("conclusion") != "cancelled"]
+    mine = [parse_iso(r["created_at"]) for r in json.loads(body).get("workflow_runs", [])
+            if str(r.get("id")) == me]
+    before = [t for t in times if not mine or t < mine[0]]
+    return max(before) if before else None
+
+
 def weekly_message(state, results):
     stats = github_run_stats()
     errs = [e for e in state.get("error_log", [])
             if parse_iso(e["at"]) > now_utc() - timedelta(days=7)]
-    stat_line = ("Scheduled checks in the last 7 days: %s (%s ok, %s failed runs)."
+    stat_line = ("Runs in the last 7 days: %s (%s ok, %s failed; about 1,000 expected)."
                  % (stats["total"], stats["success"], stats["failure"])) if stats else \
         "Couldn't read run statistics from GitHub this time."
     page_line = "; ".join("%s: %s" % (l.upper(), "OK, still 'coming soon'" if r.get("soon")
@@ -657,7 +687,24 @@ def run_check(state, mode):
         state["consecutive_errors"] = 0
         state["error_alerted_at"] = None
 
-    # 4. Weekly "still watching" check-in (Monday morning, London).
+    # 4. Trigger gaps: GitHub's own cron is heavily throttled on free accounts
+    #    (observed 5-11 h between "every 5 min" runs), so an external clock
+    #    dispatches this workflow. If it stops, the next run that does happen
+    #    (GitHub's slow schedule is the backstop) notices the gap and says so.
+    if mode == "check":
+        prev = previous_run_at()
+        if prev and now - prev > timedelta(minutes=GAP_ALERT_MIN):
+            gap_h = (now - prev).total_seconds() / 3600
+            print("GAP: previous run %.1f h ago" % gap_h)
+            ga = state.get("gap_alerted_at")
+            if not ga or now - parse_iso(ga) > timedelta(hours=ERROR_REMIND_HOURS):
+                subj, text, html_body, push = ops_message(
+                    "gap", "the previous run was %.1f hours before this one (%s)."
+                    % (gap_h, london(prev)), state)
+                queue(state, "GAP", ["rob"], subj, text, html_body, push, issue=True)
+                state["gap_alerted_at"] = iso(now)
+
+    # 5. Weekly "still watching" check-in (Monday morning, London).
     loc = now.astimezone(LONDON)
     today = loc.strftime("%Y-%m-%d")
     if mode == "weekly" or (loc.weekday() == 0 and loc.hour >= WEEKLY_HOUR_LONDON
@@ -666,7 +713,7 @@ def run_check(state, mode):
         queue(state, "WEEKLY", ["rob"], subj, text, html_body)
         state["last_weekly"] = today
 
-    # 5. Daily heartbeat: one commit a day keeps the public repo "active" so GitHub
+    # 6. Daily heartbeat: one commit a day keeps the public repo "active" so GitHub
     #    never auto-disables the schedule (it does after 60 days without activity).
     state["heartbeat_date"] = today
 

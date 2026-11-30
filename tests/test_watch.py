@@ -130,6 +130,7 @@ class StateMachine(unittest.TestCase):
         self.sent = []
         self.pushes = []
         self.issues = []
+        self.prev_run = None
         env = {"EMAIL_ROB": "rob@example.com", "EMAIL_AGI": "agi@example.com",
                "RESEND_API_KEY": "k", "EMAIL_FROM": "f@example.com"}
         self.patches = [
@@ -139,6 +140,7 @@ class StateMachine(unittest.TestCase):
             mock.patch.object(watch, "send_ntfy",
                               side_effect=lambda **p: self.pushes.append(p) or "pid"),
             mock.patch.object(watch, "disable_workflow"),
+            mock.patch.object(watch, "previous_run_at", side_effect=lambda: self.prev_run),
             mock.patch.object(watch, "create_issue",
                               side_effect=lambda t, b: self.issues.append(t) or "url"),
             mock.patch.object(watch.time, "sleep"),
@@ -260,6 +262,21 @@ class StateMachine(unittest.TestCase):
         self.assertTrue(all("changed" in subj for _, subj in self.sent))
         self.run_with(s, {"en": moved, "fr": FR_WAIT})
         self.assertEqual(len(self.sent), 2)         # once per new state
+
+    def test_gap_between_runs_alerts_rob_once_a_day(self):
+        s = copy.deepcopy(self.base_state)
+        self.prev_run = watch.now_utc() - watch.timedelta(hours=6)
+        self.run_with(s, {"en": EN_WAIT, "fr": FR_WAIT})
+        self.assertEqual([t for t, _ in self.sent], ["rob@example.com"])
+        self.assertIn("triggered", self.sent[0][1])
+        self.run_with(s, {"en": EN_WAIT, "fr": FR_WAIT})
+        self.assertEqual(len(self.sent), 1)
+
+    def test_normal_gap_is_quiet(self):
+        s = copy.deepcopy(self.base_state)
+        self.prev_run = watch.now_utc() - watch.timedelta(minutes=12)
+        self.run_with(s, {"en": EN_WAIT, "fr": FR_WAIT})
+        self.assertEqual(self.sent, [])
 
     def test_state_is_json_serialisable_and_has_no_addresses(self):
         s = copy.deepcopy(self.base_state)
