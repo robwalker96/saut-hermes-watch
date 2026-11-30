@@ -11,10 +11,16 @@ on:
         type: choice
         default: check
         options: [check, simulate, test-ops, weekly, dry]
+      recipients:
+        description: "simulate only: who gets the [TEST] email"
+        type: choice
+        default: both
+        options: [both, rob]
 
 permissions:
   contents: write   # commit state.json
   actions: write    # disable this workflow after the on-sale alert is delivered
+  issues: write     # open an issue that @mentions the owner (second, independent email path)
 
 concurrency:
   group: watch
@@ -36,6 +42,7 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           NTFY_TOPIC_OPS: ${{ secrets.NTFY_TOPIC_OPS }}
           GITHUB_TOKEN: ${{ github.token }}
+          TEST_RECIPIENTS: ${{ inputs.recipients }}
         run: python3 watch.py --mode "${{ inputs.mode || 'check' }}"
 
       - name: Save state

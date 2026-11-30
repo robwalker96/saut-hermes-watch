@@ -130,11 +130,25 @@ def visible_text(fragment):
     return "\n".join(l for l in lines if l)
 
 
+def ticket_links(page_html):
+    """Where the site's own "Tickets" buttons/links point (header menu included).
+    If these move to a new page, that's a change worth hearing about."""
+    found = set()
+    for attrs in re.findall(r"(?is)<a\b([^>]*)>", page_html):
+        href = re.search(r'(?i)href\s*=\s*["\']([^"\']+)', attrs)
+        if not href:
+            continue
+        h = htmllib.unescape(href.group(1))
+        if "billetterie-button" in attrs or re.search(r"ticket|billet|eventim", h, re.I):
+            found.add(h)
+    return sorted(found)
+
+
 def classify(lang, page_html):
     """Pure function: page HTML -> what it tells us. Used live and in tests."""
     cfg = PAGES[lang]
     out = {"ok": False, "error": None, "strong": [], "links": [], "text": "",
-           "hash": None, "soon": None}
+           "hash": None, "soon": None, "nav": ticket_links(page_html)}
     m = re.search(r"(?is)<main\b.*?</main>", page_html)
     if not m:
         if STRONG_ANYWHERE.search(page_html):
@@ -273,7 +287,34 @@ def send_ntfy(topic_env, title, message, priority, tags, click=OFFICIAL_URL):
     return None
 
 
-def queue(state, kind, to_keys, subject, text, html_body, push=None):
+def create_issue(title, body):
+    """Open an issue that @mentions the repo owner. GitHub then emails the owner
+    through its own mail system, so this still works if Resend is down."""
+    token, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
+    owner = os.environ.get("GITHUB_REPOSITORY_OWNER") or (repo or "/").split("/")[0]
+    if not (token and repo):
+        return None
+    payload = {"title": title[:250], "body": body[:60000] + "\n\n@" + owner}
+    err = None
+    for attempt in range(3):
+        try:
+            status, _, resp = http("https://api.github.com/repos/%s/issues" % repo,
+                                   data=json.dumps(payload).encode(), method="POST",
+                                   headers={"Authorization": "Bearer " + token,
+                                            "Accept": "application/vnd.github+json",
+                                            "Content-Type": "application/json",
+                                            "User-Agent": "saut-hermes-watch/1.0"})
+            if status < 300:
+                return json.loads(resp).get("html_url")
+            err = "HTTP %s %s" % (status, resp[:200])
+        except Exception as e:
+            err = repr(e)
+        time.sleep(3 * (attempt + 1))
+    print("WARN GitHub issue failed:", err)
+    return None
+
+
+def queue(state, kind, to_keys, subject, text, html_body, push=None, issue=False):
     """Put a message in the outbox. Delivery happens in flush(); anything that
     fails stays queued (and committed) and is retried on the next run."""
     for k in to_keys:
@@ -282,6 +323,8 @@ def queue(state, kind, to_keys, subject, text, html_body, push=None):
                                 "attempts": 0, "last_error": None})
     if push:
         state.setdefault("push_queue", []).append(push)
+    if issue:
+        state.setdefault("issue_queue", []).append({"title": subject, "body": text})
 
 
 def flush(state):
@@ -316,6 +359,10 @@ def flush(state):
         pid = send_ntfy(**p)
         if pid:
             print("PUSHED", p["topic_env"], pid)
+    for i in state.pop("issue_queue", []):
+        url = create_issue(i["title"], i["body"])
+        if url:
+            print("ISSUE", url)
     return errors
 
 
@@ -325,10 +372,14 @@ def wrap_html(heading, colour, paras, button_url=None, button_label=None, pre=No
     body = "".join("<p style='margin:0 0 12px'>%s</p>" % p for p in paras)
     btn = ""
     if button_url:
-        btn = ("<p style='margin:18px 0'><a href='%s' style='background:%s;color:#fff;"
-               "padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:bold;"
-               "display:inline-block'>%s</a></p>" % (htmllib.escape(button_url), colour,
-                                                     htmllib.escape(button_label)))
+        # Outlined, not white-on-colour: some mail views and print drop backgrounds,
+        # which turned the old filled button into invisible pale text.
+        u = htmllib.escape(button_url)
+        btn = ("<p style='margin:18px 0'><a href='%s' style='color:%s;border:2px solid %s;"
+               "padding:10px 18px;border-radius:6px;text-decoration:underline;font-weight:bold;"
+               "font-size:16px;display:inline-block'>%s &rarr;</a><br>"
+               "<a href='%s' style='font-size:12px;color:#555'>%s</a></p>"
+               % (u, colour, colour, htmllib.escape(button_label), u, u))
     pre_html = ""
     if pre:
         pre_html = ("<pre style='white-space:pre-wrap;background:#f5f2ee;padding:12px;"
@@ -550,27 +601,37 @@ def run_check(state, mode):
     # 1. Sales open (buy link on either page) -> one alert, then stop for good.
     if state["status"] != "open" and any(r.get("strong") for r in results.values()):
         subj, text, html_body, push = open_message(results, now)
-        queue(state, "OPEN", everyone, subj, text, html_body, push)
+        queue(state, "OPEN", everyone, subj, text, html_body, push, issue=True)
         state["status"] = "open"
         state["opened_at"] = iso(now)
         for lang, r in results.items():
             if r.get("ok"):
-                state["baseline"][lang] = {"hash": r["hash"], "text": r["text"], "since": iso(now)}
+                state["baseline"][lang] = {"hash": r["hash"], "text": r["text"],
+                                           "nav": r.get("nav", []), "since": iso(now)}
 
     # 2. Wording changed without a buy link -> heads-up to both (once per new wording).
     elif state["status"] != "open":
         changes = {}
         for lang, r in results.items():
             base = state["baseline"].get(lang)
-            if r.get("ok") and base and r["hash"] != base["hash"]:
-                changes[lang] = (base["text"], r["text"])
+            if not (r.get("ok") and base):
+                continue
+            if "nav" not in base:                      # first run with link tracking
+                base["nav"] = r.get("nav", [])
+            nav_moved = r.get("nav", []) != base["nav"]
+            if r["hash"] != base["hash"] or nav_moved:
+                def show(text, nav):
+                    return text + ("\n\nTicket links on the page: " + ", ".join(nav or ["(none)"])
+                                   if nav_moved else "")
+                changes[lang] = (show(base["text"], base["nav"]), show(r["text"], r.get("nav")))
         if changes:
             subj, text, html_body, push = change_message(changes, now)
-            queue(state, "CHANGE", everyone, subj, text, html_body, push)
+            queue(state, "CHANGE", everyone, subj, text, html_body, push, issue=True)
             state["change_alerts"] = state.get("change_alerts", 0) + 1
             for lang in changes:
                 r = results[lang]
-                state["baseline"][lang] = {"hash": r["hash"], "text": r["text"], "since": iso(now)}
+                state["baseline"][lang] = {"hash": r["hash"], "text": r["text"],
+                                           "nav": r.get("nav", []), "since": iso(now)}
 
     # 3. Health: any page we couldn't read counts as a failed check.
     failed = {l: r["error"] for l, r in results.items() if not r.get("ok")}
@@ -584,7 +645,7 @@ def run_check(state, mode):
             now - parse_iso(state["error_alerted_at"]) > timedelta(hours=ERROR_REMIND_HOURS))
         if due:
             subj, text, html_body, push = ops_message("error", summary, state)
-            queue(state, "ERROR", ["rob"], subj, text, html_body, push)
+            queue(state, "ERROR", ["rob"], subj, text, html_body, push, issue=True)
             state["error_alerted_at"] = iso(now)
     else:
         if state.get("error_alerted_at"):
@@ -630,7 +691,8 @@ def run_simulate():
     print("detector fired on fixture:", r["strong"], r["links"])
     subj, text, html_body, push = open_message({"en": r}, now_utc(), test=True)
     temp = {"outbox": [], "sent_log": []}
-    queue(temp, "TEST-OPEN", ["rob", "agi"], subj, text, html_body, push)
+    who = ["rob"] if os.environ.get("TEST_RECIPIENTS") == "rob" else ["rob", "agi"]
+    queue(temp, "TEST-OPEN", who, subj, text, html_body, push, issue=True)
     errs = flush(temp)
     print(json.dumps(temp["sent_log"], indent=2))
     return 2 if errs else 0

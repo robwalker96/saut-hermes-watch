@@ -129,6 +129,7 @@ class StateMachine(unittest.TestCase):
             "last_weekly": "2099-01-01", "change_alerts": 0}
         self.sent = []
         self.pushes = []
+        self.issues = []
         env = {"EMAIL_ROB": "rob@example.com", "EMAIL_AGI": "agi@example.com",
                "RESEND_API_KEY": "k", "EMAIL_FROM": "f@example.com"}
         self.patches = [
@@ -138,6 +139,8 @@ class StateMachine(unittest.TestCase):
             mock.patch.object(watch, "send_ntfy",
                               side_effect=lambda **p: self.pushes.append(p) or "pid"),
             mock.patch.object(watch, "disable_workflow"),
+            mock.patch.object(watch, "create_issue",
+                              side_effect=lambda t, b: self.issues.append(t) or "url"),
             mock.patch.object(watch.time, "sleep"),
         ]
         for p in self.patches:
@@ -232,6 +235,31 @@ class StateMachine(unittest.TestCase):
         self.run_with(s, {"en": blocked, "fr": FR_SOLDOUT})
         self.assertEqual(len(self.sent), 2)
         self.assertEqual(s["status"], "open")
+
+    def test_open_also_opens_one_github_issue(self):
+        s = copy.deepcopy(self.base_state)
+        self.run_with(s, {"en": EN_ONSALE, "fr": FR_WAIT})
+        self.run_with(s, {"en": EN_ONSALE, "fr": FR_WAIT})
+        self.assertEqual(len(self.issues), 1)
+        self.assertIn("ON SALE", self.issues[0])
+
+    def test_first_run_with_link_tracking_is_silent(self):
+        s = copy.deepcopy(self.base_state)          # baseline has no "nav" yet
+        self.run_with(s, {"en": EN_WAIT, "fr": FR_WAIT})
+        self.assertEqual(self.sent, [])
+        self.assertEqual(s["baseline"]["en"]["nav"], ["https://www.sauthermes.com/en/tickets/"])
+
+    def test_header_ticket_link_moving_is_a_change(self):
+        s = copy.deepcopy(self.base_state)
+        self.run_with(s, {"en": EN_WAIT, "fr": FR_WAIT})
+        moved = EN_WAIT.replace('href="https://www.sauthermes.com/en/tickets/">Tickets',
+                                'href="https://www.sauthermes.com/en/ticketing-2027/">Tickets')
+        self.assertNotEqual(moved, EN_WAIT)
+        self.run_with(s, {"en": moved, "fr": FR_WAIT})
+        self.assertEqual(len(self.sent), 2)
+        self.assertTrue(all("changed" in subj for _, subj in self.sent))
+        self.run_with(s, {"en": moved, "fr": FR_WAIT})
+        self.assertEqual(len(self.sent), 2)         # once per new state
 
     def test_state_is_json_serialisable_and_has_no_addresses(self):
         s = copy.deepcopy(self.base_state)
