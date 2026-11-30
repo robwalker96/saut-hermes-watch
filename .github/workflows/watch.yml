@@ -3,7 +3,7 @@ name: watch
 on:
   schedule:
     # Every 10 minutes, offset from :00 because GitHub drops/delays top-of-hour jobs most.
-    - cron: "3-59/10 * * * *"
+    - cron: "3,13,23,33,43,53 * * * *"
   workflow_dispatch:
     inputs:
       mode:
